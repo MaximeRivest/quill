@@ -181,17 +181,38 @@ int initialize(FramebufferView *view) {
 }
 
 unsigned long swap(const QRect &rect, int content_type, int mode, bool complete) {
-    using Swap = unsigned long (*)(void *, QRect, int, int, int);
-    static Swap function = [] {
-        auto resolved = reinterpret_cast<Swap>(dlsym(
-            RTLD_DEFAULT,
+    // reMarkable ships two incompatible swapBuffers overloads depending on the
+    // firmware. Up to OS 3.27 the second argument is EPContentType:
+    //     swapBuffers(QRect, EPContentType, EPScreenMode, QFlags<UpdateFlag>)
+    // OS 3.28 dropped it — content is now carried by setBuffers() instead:
+    //     swapBuffers(QRect,                EPScreenMode, QFlags<UpdateFlag>)
+    // Resolve whichever symbol the running firmware exports and call it with
+    // the matching argument layout. Enums and QFlags are 4-byte, trivially
+    // copyable, and travel as int in their AArch64 registers.
+    using SwapWithContent = unsigned long (*)(void *, QRect, int, int, int);
+    using SwapNoContent = unsigned long (*)(void *, QRect, int, int);
+    struct Resolved { SwapWithContent with_content; SwapNoContent no_content; };
+    static const Resolved fn = [] {
+        auto with_content = reinterpret_cast<SwapWithContent>(dlsym(RTLD_DEFAULT,
             "_ZN13EPFramebuffer11swapBuffersE5QRect13EPContentType12EPScreenMode6QFlagsINS_10UpdateFlagEE"));
-        if (!resolved)
-            std::fputs("quill: EPFramebuffer::swapBuffers unavailable\n", stderr);
-        return resolved;
+        if (with_content) return Resolved{with_content, nullptr};
+        dlerror();
+        auto no_content = reinterpret_cast<SwapNoContent>(dlsym(RTLD_DEFAULT,
+            "_ZN13EPFramebuffer11swapBuffersE5QRect12EPScreenMode6QFlagsINS_10UpdateFlagEE"));
+        const char *error = dlerror();
+        if (!no_content)
+            std::fprintf(stderr, "quill: EPFramebuffer::swapBuffers unavailable "
+                         "(no known OS 3.27 or 3.28 signature): %s\n",
+                         error ? error : "symbol not found");
+        return Resolved{nullptr, no_content};
     }();
-    if (!function || !vendor_instance) return 0;
-    return function(vendor_instance, rect, content_type, mode, complete ? 1 : 0);
+    if (!vendor_instance) return 0;
+    const int flags = complete ? 1 : 0;
+    if (fn.with_content)
+        return fn.with_content(vendor_instance, rect, content_type, mode, flags);
+    if (fn.no_content)
+        return fn.no_content(vendor_instance, rect, mode, flags);
+    return 0;
 }
 
 } // namespace quill_vendor
