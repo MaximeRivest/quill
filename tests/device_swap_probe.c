@@ -1,4 +1,5 @@
 #include "quill.h"
+#include "pixel_format.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,21 +15,21 @@ int main(void) {
 
     const int x = 20, y = 20, width = 24, height = 24;
     const int stride = quill_stride();
+    const int format = quill_format();
+    const int bytes_per_pixel = quill_bytes_per_pixel(format);
     unsigned char *buffer = quill_buffer();
-    if (!buffer || quill_format() != 4 || stride < quill_width() * 4) return 20;
+    if (!buffer || !bytes_per_pixel || stride < quill_width() * bytes_per_pixel)
+        return 20;
 
-    const size_t row_bytes = (size_t)width * 4;
+    const size_t row_bytes = (size_t)width * bytes_per_pixel;
     unsigned char *saved = malloc(row_bytes * height);
     if (!saved) return 21;
     for (int row = 0; row < height; ++row) {
-        unsigned char *target = buffer + (size_t)(y + row) * stride + (size_t)x * 4;
+        unsigned char *target = buffer + (size_t)(y + row) * stride +
+                                (size_t)x * bytes_per_pixel;
         memcpy(saved + (size_t)row * row_bytes, target, row_bytes);
-        for (int column = 0; column < width; ++column) {
-            target[column * 4 + 0] = 0;
-            target[column * 4 + 1] = 0;
-            target[column * 4 + 2] = 0;
-            target[column * 4 + 3] = 0xff;
-        }
+        for (int column = 0; column < width; ++column)
+            quill_store_gray(target + column * bytes_per_pixel, format, 0);
     }
 
     unsigned long draw_token = quill_swap_mono_fast(x, y, width, height);
@@ -36,7 +37,8 @@ int main(void) {
     usleep(300000);
 
     for (int row = 0; row < height; ++row) {
-        unsigned char *target = buffer + (size_t)(y + row) * stride + (size_t)x * 4;
+        unsigned char *target = buffer + (size_t)(y + row) * stride +
+                                (size_t)x * bytes_per_pixel;
         memcpy(target, saved + (size_t)row * row_bytes, row_bytes);
     }
     unsigned long restore_token = quill_swap_mono_quality(x, y, width, height);

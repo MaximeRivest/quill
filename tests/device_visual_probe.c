@@ -9,29 +9,23 @@
  * Holds the composite, then exits so the wrapper restores xochitl.
  */
 #include "quill.h"
+#include "quill_surface.h"
 
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
-static unsigned char *fb;
-static int W, H, S;
+static struct quill_surface surface;
 
 static void fill(int x, int y, int w, int h,
                  unsigned char r, unsigned char g, unsigned char b) {
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
-    if (x + w > W) w = W - x;
-    if (y + h > H) h = H - y;
-    for (int row = 0; row < h; ++row) {
-        unsigned char *p = fb + (size_t)(y + row) * S + (size_t)x * 4;
-        for (int col = 0; col < w; ++col) {
-            p[col * 4 + 0] = b;
-            p[col * 4 + 1] = g;
-            p[col * 4 + 2] = r;
-            p[col * 4 + 3] = 0xff;
-        }
-    }
+    if (x + w > surface.width) w = surface.width - x;
+    if (y + h > surface.height) h = surface.height - y;
+    for (int row = 0; row < h; ++row)
+        for (int col = 0; col < w; ++col)
+            quill_surface_store_rgb(&surface, x + col, y + row, r, g, b);
 }
 
 int main(void) {
@@ -39,14 +33,16 @@ int main(void) {
         fprintf(stderr, "visual: init failed\n");
         return 1;
     }
-    W = quill_width();
-    H = quill_height();
-    S = quill_stride();
-    fb = quill_buffer();
-    if (!fb || W <= 0 || H <= 0) return 1;
+    if (quill_get_surface(&surface) != 0) return 1;
+    const int W = surface.width;
+    const int H = surface.height;
+    if (!quill_supports_color()) {
+        fprintf(stderr, "visual: SKIP (model %d has no color capability)\n",
+                (int)surface.model);
+        return 0;
+    }
 
-    for (int row = 0; row < H; ++row)
-        memset(fb + (size_t)row * S, 0xff, (size_t)W * 4);
+    memset(surface.pixels, 0xff, surface.size);
     fill(0, 0, W, 60, 0, 0, 0);
     fill(0, 0, 60, H, 0, 0, 0);
     fill(W - 260, H - 260, 200, 200, 0, 0, 0);
