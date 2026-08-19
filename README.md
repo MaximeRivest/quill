@@ -25,24 +25,31 @@ Quill supports two verified update classes on the Paper Pro:
 On the Paper Pro, color is written through the captured RGB32 aux framebuffer
 (`B,G,R,0xFF`) and pushed with `quill_swap_ex(..., QUILL_CONTENT_COLOR)` or the
 semantic wrappers in `src/quill.h`. Monochrome clients also support the
-vendor's RGB16 framebuffer variant with correctly packed RGB565 values.
+vendor's RGB16 framebuffer variant with correctly packed RGB565 gray values.
 
 - `src/vendor_probe.cpp`, `src/vendor_probe.h` — clean-room Qt/vendor boundary
   and controlled framebuffer discovery
 - `src/quill.h`, `src/quill_c.cpp`, `src/quill_surface.h` — C ABI over the
   engine, its model-aware surface/profile, pixel helpers, and semantic
   mono/color swap wrappers
-- `src/input_names.h`, `src/pen_transform.h` — portable input-role matching and
-  model-aware pen-coordinate transforms
+- `src/demo_runtime.*`, `src/demo_evdev.*` — compiled demo resource/event
+  orchestration that blocks termination signals before vendor initialization,
+  consumes them via signalfd, and discovers role-based Linux input devices
+- `src/demo_surface.*`, `src/demo_cli.*`, `src/pen_*.h` — focused display setup,
+  strict argument parsing, and model-aware pen mapping helpers
 - `src/scribble.c` — C1 milestone: pen-to-glass latency demo (exit: pen
   side-button in hover, 5-finger tap, power button, or SIGTERM)
-- `examples/vanishing_trail.c` — archived no-AI drawing experiment demonstrating live ink and delayed erasure
+- `examples/vanishing_trail.c` — no-AI drawing experiment demonstrating live
+  ink and delayed erasure, built as `build/vanishing_trail`
 - `src/map_demo.c` — Marauder's-Map-style demo: full map render + tiny
-  partial-update animated footsteps (`marauders_map.png` is its map;
-  `medium-map.gif` / `deviant-map.gif` are recordings of it running)
+  partial-update animated footsteps; the map is rendered procedurally
+  (`marauders_map.png` is reference art, while `medium-map.gif` and
+  `deviant-map.gif` are recordings)
+- `src/map_renderer.c`, `src/map_renderer.h` — portable map renderer over an
+  explicit `quill_surface`, tested independently of device input and startup
 - `src/image_demo.cpp` — render a PNG/JPEG/etc. image through Qt's QImage
   loader, scaled to the panel
-- `src/color_probe.c` — Paper Pro full-screen RGB/CMY color path probe
+- `src/color_probe.c` — Paper Pro-only full-screen RGB/CMY color path probe
 - `src/color_mode_compare.c` — side-by-side mode comparison (`1`, `3`, `4`, `5`)
 - `src/color_partial_probe.c` — small dirty-rect color add/erase/churn probe
 - `src/color_blend_probe.c` — software alpha, color mixing, and stacked partial
@@ -56,10 +63,6 @@ vendor's RGB16 framebuffer variant with correctly packed RGB565 values.
 
 Exit the demos: power button, 5-finger tap, or SIGTERM.
 
-The RM2 target currently builds the core adapter and device probes only. The
-interactive demos in this branch retain their Paper Pro input and pixel
-assumptions.
-
 ## Build and verification
 
 The official SDK requires Linux. Set `QUILL_SDK` to the installed SDK root.
@@ -68,7 +71,7 @@ The official SDK requires Linux. Set `QUILL_SDK` to the installed SDK root.
 QUILL_SDK=/path/to/rm2-sdk ./build.sh rm2
 # or: QUILL_SDK=/path/to/paper-pro-sdk ./build.sh ferrari
 
-./scripts/test-host.sh        # clipping and portable profile tests
+./scripts/test-host.sh        # surface, runtime, input, and renderer tests
 ./scripts/check-release.sh    # ABI and redistribution checks
 ./scripts/device-suite.sh     # Paper Pro on-device suite (run ON the tablet,
                               # detached — see the header comment)
@@ -77,6 +80,13 @@ QUILL_SDK=/path/to/rm2-sdk ./build.sh rm2
 On Paper Pro firmware exposing legacy kernel wakelocks, `scripts/takeover.sh`
 holds one while xochitl is stopped. The RM2 firmware tested here does not
 expose that interface.
+
+The pen and input devices are discovered by role and known device names. Pen
+demos require live `EVIOCGABS` ranges and select an explicit transform for the
+known panel geometry instead of falling back to another model's constants.
+
+`map_demo` runs continuously by default; pass a step count for a bounded smoke
+test, for example `takeover.sh /home/root/quill/map_demo 12`.
 
 Framebuffer selection and display behavior must also be tested on the target
 hardware. If initialization reports multiple valid candidates, validate them

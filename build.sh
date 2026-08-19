@@ -100,26 +100,21 @@ C_TARGETS=(
     "device_acceptance_probe tests/device_acceptance_probe.c"
     "device_visual_probe tests/device_visual_probe.c"
     "device_term_probe tests/device_term_probe.c"
+    "scribble src/scribble.c"
+    "vanishing_trail examples/vanishing_trail.c"
+    "map_demo src/map_demo.c src/map_renderer.c"
+    "color_probe src/color_probe.c"
+    "color_mode_compare src/color_mode_compare.c"
+    "color_partial_probe src/color_partial_probe.c"
+    "color_blend_probe src/color_blend_probe.c"
 )
 
-CXX_TARGETS=()
-
-if [ "$TARGET" = ferrari ]; then
-    C_TARGETS+=(
-        "scribble src/scribble.c"
-        "map_demo src/map_demo.c"
-        "color_probe src/color_probe.c"
-        "color_mode_compare src/color_mode_compare.c"
-        "color_partial_probe src/color_partial_probe.c"
-        "color_blend_probe src/color_blend_probe.c"
-    )
-    CXX_TARGETS+=(
-        "image_demo src/image_demo.cpp"
-        "color_image_demo src/color_image_demo.cpp"
-        "image_anim_demo src/image_anim_demo.cpp"
-        "gif_demo src/gif_demo.cpp"
-    )
-fi
+CXX_TARGETS=(
+    "image_demo src/image_demo.cpp"
+    "color_image_demo src/color_image_demo.cpp"
+    "image_anim_demo src/image_anim_demo.cpp"
+    "gif_demo src/gif_demo.cpp"
+)
 
 for target_spec in "${C_TARGETS[@]}"; do
     read -r -a target_parts <<< "$target_spec"
