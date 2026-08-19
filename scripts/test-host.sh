@@ -48,5 +48,8 @@ fi
 ASAN_OPTIONS=detect_leaks=$detect_leaks \
     PANEL_SUPERVISOR_BIN=build/tests/panel-supervisor \
     sh tests/test_panel_supervisor.sh
+ASAN_OPTIONS=detect_leaks=$detect_leaks \
+    PANEL_SUPERVISOR_BIN=build/tests/panel-supervisor \
+    sh tests/test_device_suite.sh
 
 echo "host tests passed"
