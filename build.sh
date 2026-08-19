@@ -54,6 +54,12 @@ COMMON_LINK=(
 DEMO_LINK=(build/libquill_demo.a)
 BUILT=()
 
+# Standalone lifecycle owner: deliberately independent of Qt and libquill so it
+# can always restore xochitl after an application or display-library failure.
+$CC -O2 -std=c11 -Wall -Wextra -Werror -pedantic \
+    src/panel_supervisor.c -o build/panel-supervisor
+BUILT+=(build/panel-supervisor)
+
 build_c() {
     local name=$1
     shift

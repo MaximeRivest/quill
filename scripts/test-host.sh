@@ -41,4 +41,12 @@ if [ "$(uname -s)" = Linux ]; then
     ASAN_OPTIONS=detect_leaks=$detect_leaks build/tests/test_demo_runtime_linux
 fi
 
+"$CC" -std=c11 -Wall -Wextra -Werror -pedantic \
+    -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -DQUILL_PANEL_TESTING \
+    src/panel_supervisor.c -o build/tests/panel-supervisor
+ASAN_OPTIONS=detect_leaks=$detect_leaks \
+    PANEL_SUPERVISOR_BIN=build/tests/panel-supervisor \
+    sh tests/test_panel_supervisor.sh
+
 echo "host tests passed"
