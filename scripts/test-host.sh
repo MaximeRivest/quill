@@ -20,4 +20,19 @@ CC=${CC:-cc}
     -o build/tests/test_portable_helpers
 ASAN_OPTIONS=detect_leaks=$detect_leaks build/tests/test_portable_helpers
 
+"$CC" -std=c11 -Wall -Wextra -Werror -pedantic \
+    -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -Isrc tests/test_demo_cli.c src/demo_cli.c \
+    -o build/tests/test_demo_cli
+ASAN_OPTIONS=detect_leaks=$detect_leaks build/tests/test_demo_cli
+
+if [ "$(uname -s)" = Linux ]; then
+    "$CC" -std=c11 -Wall -Wextra -Werror -pedantic \
+        -fsanitize=address,undefined -fno-omit-frame-pointer \
+        -Isrc tests/test_demo_runtime_linux.c \
+        src/demo_runtime.c src/demo_evdev.c \
+        -o build/tests/test_demo_runtime_linux
+    ASAN_OPTIONS=detect_leaks=$detect_leaks build/tests/test_demo_runtime_linux
+fi
+
 echo "host tests passed"
