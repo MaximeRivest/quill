@@ -19,9 +19,10 @@ history as part of the provenance record.
 
 - The clean-room replacement specification supplied by the project owner
 - Qt 6 headers from the matching reMarkable SDK
+- The matching official reMarkable SDK artifacts and developer documentation
 - ELF metadata and dynamic-linking behavior
 - `libqsgepaper.so` obtained by the device owner and not redistributed
-- Black-box behavior of the owner's reMarkable Paper Pro
+- Black-box behavior of the owner's reMarkable 2 and reMarkable Paper Pro
 
 ## Verification boundary
 
