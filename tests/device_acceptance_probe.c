@@ -1,4 +1,5 @@
 #include "quill.h"
+#include "quill_surface.h"
 
 #include <limits.h>
 #include <signal.h>
@@ -13,20 +14,31 @@ static void check(int condition, const char *name) {
 }
 
 int main(void) {
+    struct quill_surface surface;
+    check(quill_get_surface(NULL) != 0, "null surface rejected");
+    check(quill_get_surface(&surface) != 0,
+          "surface unavailable before initialize");
+    check(!quill_supports_color(),
+          "capabilities unavailable before initialize");
     check(quill_init() == 0, "initialize");
     check(quill_init() == 0, "idempotent initialize");
     if (failures) return failures;
 
-    const int width = quill_width(), height = quill_height();
-    const int stride = quill_stride();
-    unsigned char *buffer = quill_buffer();
-    check(width == 1620 && height == 2160, "known geometry");
-    check(quill_format() == 4, "RGB32 format");
-    check(stride >= width * 4 && buffer != NULL, "buffer and stride");
+    check(quill_get_surface(&surface) == 0, "get coherent surface");
+    if (failures) return failures;
+    const int width = surface.width, height = surface.height;
+    const int stride = surface.stride;
+    const int bytes_per_pixel = surface.bytes_per_pixel;
+    unsigned char *buffer = surface.pixels;
+    const int supports_color = quill_supports_color();
+    check(quill_surface_is_coherent(&surface), "surface descriptor coherence");
+    check(supports_color ==
+              !!(surface.capabilities & QUILL_CAPABILITY_COLOR),
+          "color capability query");
 
     check(quill_swap_ex(0, 0, 0, 10, 0, 0, QUILL_CONTENT_MONO) == 0,
           "empty rectangle rejected");
-    check(quill_swap_ex(2000, 0, 10, 10, 0, 0, QUILL_CONTENT_MONO) == 0,
+    check(quill_swap_ex(width, 0, 10, 10, 0, 0, QUILL_CONTENT_MONO) == 0,
           "offscreen rectangle rejected");
     check(quill_swap_ex(INT_MAX, INT_MIN, INT_MAX, INT_MAX, 0, 0,
                         QUILL_CONTENT_MONO) == 0,
@@ -34,24 +46,23 @@ int main(void) {
     check(quill_swap_ex(0, 0, 1, 1, 0, 0, 99) == 0,
           "invalid content type rejected");
 
-    if (!buffer || stride < width * 4) return failures + 10;
-    const int x = 8, y = 8, size = 8;
-    unsigned char saved[size * size * 4];
+    int size = width < height ? width : height;
+    if (size > 8) size = 8;
+    const int x = (width - size) / 2;
+    const int y = (height - size) / 2;
+    unsigned char saved[8 * 8 * 4];
+    const size_t row_bytes = (size_t)size * bytes_per_pixel;
     for (int row = 0; row < size; ++row)
-        memcpy(saved + row * size * 4, buffer + (y + row) * stride + x * 4,
-               size * 4);
+        memcpy(saved + row * row_bytes,
+               buffer + (y + row) * stride + x * bytes_per_pixel, row_bytes);
 
     unsigned long last = 0;
     for (int iteration = 0; iteration < 200; ++iteration) {
         unsigned char value = (iteration & 1) ? 0xff : 0;
         for (int row = 0; row < size; ++row) {
-            unsigned char *pixel = buffer + (y + row) * stride + x * 4;
-            for (int column = 0; column < size; ++column) {
-                pixel[column * 4] = value;
-                pixel[column * 4 + 1] = value;
-                pixel[column * 4 + 2] = value;
-                pixel[column * 4 + 3] = 0xff;
-            }
+            for (int column = 0; column < size; ++column)
+                quill_surface_store_gray(&surface, x + column, y + row,
+                                         value);
         }
         last = quill_swap_mono_fast(x, y, size, size);
         quill_process_events();
@@ -64,21 +75,27 @@ int main(void) {
     check(quill_swap_mono_fast(width - 1, height - 1, 8, 8) != 0,
           "bottom-right clipping");
 
-    /* Exercise every documented mode on a tiny region before restoring it. */
-    check(quill_swap_ex(x, y, size, size, 1, 0, QUILL_CONTENT_COLOR) != 0,
-          "color content mode 1 call");
-    check(quill_swap_ex(x, y, size, size, 3, 0, QUILL_CONTENT_COLOR) != 0,
-          "color mode 3 call");
-    check(quill_swap_ex(x, y, size, size, 4, 0, QUILL_CONTENT_COLOR) != 0,
-          "color mode 4 call");
-    check(quill_swap_ex(x, y, size, size, 5, 0, QUILL_CONTENT_COLOR) != 0,
-          "color mode 5 call");
+    if (supports_color) {
+        /* Exercise every documented color mode on the color-capable panel. */
+        check(quill_swap_ex(x, y, size, size, 1, 0, QUILL_CONTENT_COLOR) != 0,
+              "color content mode 1 call");
+        check(quill_swap_ex(x, y, size, size, 3, 0, QUILL_CONTENT_COLOR) != 0,
+              "color mode 3 call");
+        check(quill_swap_ex(x, y, size, size, 4, 0, QUILL_CONTENT_COLOR) != 0,
+              "color mode 4 call");
+        check(quill_swap_ex(x, y, size, size, 5, 0, QUILL_CONTENT_COLOR) != 0,
+              "color mode 5 call");
+    }
 
     for (int row = 0; row < size; ++row)
-        memcpy(buffer + (y + row) * stride + x * 4,
-               saved + row * size * 4, size * 4);
-    check(quill_swap_color_full(x, y, size, size) != 0,
-          "complete color refresh call");
+        memcpy(buffer + (y + row) * stride + x * bytes_per_pixel,
+               saved + row * row_bytes, row_bytes);
+    if (supports_color)
+        check(quill_swap_color_full(x, y, size, size) != 0,
+              "complete color refresh call");
+    else
+        check(quill_swap_mono_quality(x, y, size, size) != 0,
+              "quality mono restore call");
     quill_process_events();
 
     fprintf(stderr, "acceptance failures=%d\n", failures);

@@ -1,11 +1,18 @@
 # quill
 
-Takeover display host for the reMarkable Paper Pro: stops xochitl and drives
-the e-ink panel directly through the vendor waveform engine
+Takeover display host for the reMarkable 2 and reMarkable Paper Pro: stops
+xochitl and drives the e-ink panel through the vendor waveform engine
 (`libqsgepaper`'s `EPFramebuffer`), with raw evdev input.
 
-This is the lowest-latency third-party drawing path that exists on this device
-short of reverse-engineering the FPGA transport frame format.
+Quill is designed as a low-latency third-party drawing path without
+reverse-engineering the FPGA transport frame format.
+
+Verified targets:
+
+- **reMarkable 2** — ARMv7 hard-float, monochrome SWTCON backend, reMarkable OS
+  3.27.3.0 with the 3.27.0.97 / 5.7.119 RM2 SDK.
+- **reMarkable Paper Pro** — AArch64, monochrome and color ACEP backend,
+  reMarkable OS 3.27.3.0.
 
 Quill supports two verified update classes on the Paper Pro:
 
@@ -15,14 +22,18 @@ Quill supports two verified update classes on the Paper Pro:
   region updates. Mode `1` was observed to collapse to grayscale even with
   `EPContentType::Color`.
 
-Color is written through the captured RGB32 aux framebuffer (`B,G,R,0xFF`) and
-pushed with `quill_swap_ex(..., QUILL_CONTENT_COLOR)` or the semantic wrappers
-in `src/quill.h`.
+On the Paper Pro, color is written through the captured RGB32 aux framebuffer
+(`B,G,R,0xFF`) and pushed with `quill_swap_ex(..., QUILL_CONTENT_COLOR)` or the
+semantic wrappers in `src/quill.h`. Monochrome clients also support the
+vendor's RGB16 framebuffer variant with correctly packed RGB565 values.
 
 - `src/vendor_probe.cpp`, `src/vendor_probe.h` — clean-room Qt/vendor boundary
   and controlled framebuffer discovery
-- `src/quill.h`, `src/quill_c.cpp` — C ABI over the engine (init/buffer/swap)
-  for C and Rust apps, including semantic mono/color swap wrappers
+- `src/quill.h`, `src/quill_c.cpp`, `src/quill_surface.h` — C ABI over the
+  engine, its model-aware surface/profile, pixel helpers, and semantic
+  mono/color swap wrappers
+- `src/input_names.h`, `src/pen_transform.h` — portable input-role matching and
+  model-aware pen-coordinate transforms
 - `src/scribble.c` — C1 milestone: pen-to-glass latency demo (exit: pen
   side-button in hover, 5-finger tap, power button, or SIGTERM)
 - `examples/vanishing_trail.c` — archived no-AI drawing experiment demonstrating live ink and delayed erasure
@@ -31,7 +42,7 @@ in `src/quill.h`.
   `medium-map.gif` / `deviant-map.gif` are recordings of it running)
 - `src/image_demo.cpp` — render a PNG/JPEG/etc. image through Qt's QImage
   loader, scaled to the panel
-- `src/color_probe.c` — full-screen RGB/CMY color path probe
+- `src/color_probe.c` — Paper Pro full-screen RGB/CMY color path probe
 - `src/color_mode_compare.c` — side-by-side mode comparison (`1`, `3`, `4`, `5`)
 - `src/color_partial_probe.c` — small dirty-rect color add/erase/churn probe
 - `src/color_blend_probe.c` — software alpha, color mixing, and stacked partial
@@ -39,27 +50,33 @@ in `src/quill.h`.
 - `src/image_anim_demo.cpp`, `src/gif_demo.cpp` — partial-update animation
   experiments (sprites over a still image; GIF playback)
 - `scripts/takeover.sh` — stop xochitl, run app, ALWAYS restore xochitl
-- `build.sh` — cross-build against the ferrari SDK (~/rm-sdk-3.26) +
-  `vendor/libqsgepaper.so` pulled from the device (the SDK comes from
-  reMarkable's developer program; build.sh expects it unpacked at
-  `~/rm-sdk-3.26` and the tablet reachable over ssh to fetch the vendor lib)
+- `build.sh` — cross-build against the matching official RM2 or ferrari SDK;
+  current SDKs include the target's `libqsgepaper.so`, with `vendor/` retained
+  as a fallback for older SDKs
 
 Exit the demos: power button, 5-finger tap, or SIGTERM.
 
+The RM2 target currently builds the core adapter and device probes only. The
+interactive demos in this branch retain their Paper Pro input and pixel
+assumptions.
+
 ## Build and verification
 
+The official SDK requires Linux. Set `QUILL_SDK` to the installed SDK root.
+
 ```sh
-./build.sh                    # cross-build with the reMarkable SDK
-./scripts/test-host.sh        # clipping tests with ASan and UBSan
+QUILL_SDK=/path/to/rm2-sdk ./build.sh rm2
+# or: QUILL_SDK=/path/to/paper-pro-sdk ./build.sh ferrari
+
+./scripts/test-host.sh        # clipping and portable profile tests
 ./scripts/check-release.sh    # ABI and redistribution checks
-./scripts/device-suite.sh     # on-device acceptance suite (run ON the tablet,
+./scripts/device-suite.sh     # Paper Pro on-device suite (run ON the tablet,
                               # detached — see the header comment)
 ```
 
-Takeover sessions hold a kernel wakelock (`/sys/power/wake_lock`): autosleep
-is active on this firmware and a mid-session suspend resumes into a second
-xochitl instance fighting the app for the panel. `scripts/takeover.sh`
-handles this; see `docs/device-test-2026-07-12.md` for the incident record.
+On Paper Pro firmware exposing legacy kernel wakelocks, `scripts/takeover.sh`
+holds one while xochitl is stopped. The RM2 firmware tested here does not
+expose that interface.
 
 Framebuffer selection and display behavior must also be tested on the target
 hardware. If initialization reports multiple valid candidates, validate them
@@ -72,8 +89,16 @@ proprietary and is neither covered by that license nor redistributed here.
 
 ## C ABI policy
 
-Use `quill_buffer()` to write pixels and one of these swap calls to push dirty
-rectangles:
+After `quill_init()` succeeds, `quill_get_surface()` returns the canonical
+display view: vendor-owned pixels together with coherent geometry, stride,
+format, model, capabilities, and pen orientation. The scalar
+`quill_buffer()`/geometry getters remain for ABI compatibility. Pixel helpers
+in `src/quill_surface.h` support both RGB32 and RGB16 surfaces.
+
+Unknown panel geometry initializes as `QUILL_MODEL_UNKNOWN` with no optional
+capabilities or pen orientation, keeping generic monochrome discovery usable
+without enabling model-specific behavior. Write pixels, then use one of these
+swap calls to push dirty rectangles:
 
 ```c
 quill_swap_mono_fast(x, y, w, h);      // Mono, mode 0, full=0: live ink
@@ -89,7 +114,7 @@ work: the vendor backend may promote `CompleteRefresh` to a whole-panel update
 even when the supplied rectangle is small. `quill_swap_mono_fast()`,
 `quill_swap_mono_quality()`, and `quill_swap_color()` are partial by contract.
 
-Empirical Paper Pro findings:
+Empirical Paper Pro findings (the RM2 is monochrome):
 
 - `QUILL_CONTENT_COLOR + mode 3/4/5` renders color.
 - `QUILL_CONTENT_COLOR + mode 1` renders grayscale/mono.

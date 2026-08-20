@@ -10,6 +10,9 @@ struct FramebufferView {
     int width = 0;
     int height = 0;
     qsizetype stride = 0;
+    // QImage::sizeInBytes(). This is derived from image geometry; the
+    // intercepted constructor does not expose physical allocation capacity.
+    qsizetype logical_size = 0;
     QImage::Format format = QImage::Format_Invalid;
 };
 

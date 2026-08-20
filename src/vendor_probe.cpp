@@ -14,7 +14,7 @@
 namespace {
 
 using Cleanup = void (*)(void *);
-using ImageCtor = void (*)(QImage *, unsigned char *, int, int, qint64,
+using ImageCtor = void (*)(QImage *, unsigned char *, int, int, qsizetype,
                            QImage::Format, Cleanup, void *);
 
 struct Candidate {
@@ -23,6 +23,7 @@ struct Candidate {
     int width;
     int height;
     qsizetype stride;
+    qsizetype logical_size;
     QImage::Format format;
     Cleanup cleanup;
 };
@@ -63,24 +64,31 @@ ImageCtor resolve_ctor(const char *name, std::atomic<ImageCtor> &slot) {
 void observe(QImage *image, unsigned char *pixels, Cleanup cleanup) {
     if (!capture.load(std::memory_order_acquire)) return;
     Candidate candidate{image, pixels, image->width(), image->height(),
-                        image->bytesPerLine(), image->format(), cleanup};
+                        image->bytesPerLine(), image->sizeInBytes(),
+                        image->format(), cleanup};
     std::lock_guard<std::mutex> lock(candidates_mutex);
     candidates.push_back(candidate);
 }
 
 void forward_ctor(const char *name, std::atomic<ImageCtor> &slot, QImage *self,
-                  unsigned char *pixels, int width, int height, qint64 stride,
+                  unsigned char *pixels, int width, int height, qsizetype stride,
                   QImage::Format format, Cleanup cleanup, void *info) {
     resolve_ctor(name, slot)(self, pixels, width, height, stride, format, cleanup, info);
     observe(self, pixels, cleanup);
 }
 
 bool plausible(const Candidate &c) {
-    if (!c.object || !c.pixels || c.width <= 0 || c.height <= 0 || c.stride <= 0)
+    if (!c.object || !c.pixels || c.width <= 0 || c.height <= 0 ||
+        c.stride <= 0 || c.logical_size <= 0)
         return false;
-    if (c.format != QImage::Format_RGB32) return false;
-    const qint64 minimum = static_cast<qint64>(c.width) * 4;
-    return c.stride >= minimum && c.stride <= INT_MAX;
+    int bytes_per_pixel = 0;
+    if (c.format == QImage::Format_RGB32) bytes_per_pixel = 4;
+    if (c.format == QImage::Format_RGB16) bytes_per_pixel = 2;
+    if (!bytes_per_pixel) return false;
+    const qint64 minimum = static_cast<qint64>(c.width) * bytes_per_pixel;
+    return c.stride >= minimum && c.stride <= INT_MAX &&
+           c.logical_size / c.stride == c.height &&
+           c.logical_size % c.stride == 0;
 }
 
 int requested_index() {
@@ -95,27 +103,40 @@ int requested_index() {
 
 } // namespace
 
-// Exact Qt 6/AArch64 constructor entry points. Both are provided because Qt
-// builds are allowed to bind either complete-object or base-object aliases.
+#if QT_POINTER_SIZE == 4
+#define QUILL_QIMAGE_C1_SYMBOL "_ZN6QImageC1EPhiiiNS_6FormatEPFvPvES2_"
+#define QUILL_QIMAGE_C2_SYMBOL "_ZN6QImageC2EPhiiiNS_6FormatEPFvPvES2_"
+#elif QT_POINTER_SIZE == 8
+#define QUILL_QIMAGE_C1_SYMBOL "_ZN6QImageC1EPhiixNS_6FormatEPFvPvES2_"
+#define QUILL_QIMAGE_C2_SYMBOL "_ZN6QImageC2EPhiixNS_6FormatEPFvPvES2_"
+#else
+#error "quill supports only 32-bit and 64-bit Qt targets"
+#endif
+
+// Exact Qt 6 constructor entry points. Both are provided because Qt builds
+// are allowed to bind either complete-object or base-object aliases.
 extern "C" void qimage_external_c1(QImage *self, unsigned char *pixels,
-    int width, int height, qint64 stride, QImage::Format format,
-    Cleanup cleanup, void *info) asm("_ZN6QImageC1EPhiixNS_6FormatEPFvPvES2_");
+    int width, int height, qsizetype stride, QImage::Format format,
+    Cleanup cleanup, void *info) asm(QUILL_QIMAGE_C1_SYMBOL);
 extern "C" void qimage_external_c1(QImage *self, unsigned char *pixels,
-    int width, int height, qint64 stride, QImage::Format format,
+    int width, int height, qsizetype stride, QImage::Format format,
     Cleanup cleanup, void *info) {
-    forward_ctor("_ZN6QImageC1EPhiixNS_6FormatEPFvPvES2_", real_c1, self,
+    forward_ctor(QUILL_QIMAGE_C1_SYMBOL, real_c1, self,
                  pixels, width, height, stride, format, cleanup, info);
 }
 
 extern "C" void qimage_external_c2(QImage *self, unsigned char *pixels,
-    int width, int height, qint64 stride, QImage::Format format,
-    Cleanup cleanup, void *info) asm("_ZN6QImageC2EPhiixNS_6FormatEPFvPvES2_");
+    int width, int height, qsizetype stride, QImage::Format format,
+    Cleanup cleanup, void *info) asm(QUILL_QIMAGE_C2_SYMBOL);
 extern "C" void qimage_external_c2(QImage *self, unsigned char *pixels,
-    int width, int height, qint64 stride, QImage::Format format,
+    int width, int height, qsizetype stride, QImage::Format format,
     Cleanup cleanup, void *info) {
-    forward_ctor("_ZN6QImageC2EPhiixNS_6FormatEPFvPvES2_", real_c2, self,
+    forward_ctor(QUILL_QIMAGE_C2_SYMBOL, real_c2, self,
                  pixels, width, height, stride, format, cleanup, info);
 }
+
+#undef QUILL_QIMAGE_C1_SYMBOL
+#undef QUILL_QIMAGE_C2_SYMBOL
 
 namespace quill_vendor {
 
@@ -167,16 +188,18 @@ int initialize(FramebufferView *view) {
         std::fprintf(stderr, "quill: %zu plausible framebuffer images; selection is ambiguous\n",
                      valid.size());
         for (size_t i = 0; i < valid.size(); ++i)
-            std::fprintf(stderr, "quill: candidate %zu: %dx%d stride=%lld format=%d cleanup=%s\n",
+            std::fprintf(stderr, "quill: candidate %zu: %dx%d stride=%lld logical-bytes=%lld format=%d cleanup=%s\n",
                          i, valid[i].width, valid[i].height,
-                         static_cast<long long>(valid[i].stride), int(valid[i].format),
+                         static_cast<long long>(valid[i].stride),
+                         static_cast<long long>(valid[i].logical_size),
+                         int(valid[i].format),
                          valid[i].cleanup ? "yes" : "no");
         std::fputs("quill: validate on-device, then set QUILL_AUX_BUFFER_INDEX\n", stderr);
         return 6;
     }
     const Candidate &selected = valid[choice < 0 ? 0 : choice];
     *view = {selected.pixels, selected.width, selected.height,
-             selected.stride, selected.format};
+             selected.stride, selected.logical_size, selected.format};
     return 0;
 }
 
