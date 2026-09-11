@@ -180,18 +180,63 @@ int initialize(FramebufferView *view) {
     return 0;
 }
 
-unsigned long swap(const QRect &rect, int content_type, int mode, bool complete) {
-    using Swap = unsigned long (*)(void *, QRect, int, int, int);
-    static Swap function = [] {
-        auto resolved = reinterpret_cast<Swap>(dlsym(
+// EPFramebuffer::swapBuffers exists in two shapes. Firmware 3.28 dropped the
+// EPContentType parameter, and the type is gone from the library entirely:
+//   <= 3.27  swapBuffers(QRect, EPContentType, EPScreenMode, QFlags<UpdateFlag>)
+//   >= 3.28  swapBuffers(QRect, EPScreenMode, QFlags<UpdateFlag>)
+// Both are non-static members, so the vendor instance is the leading argument.
+// QRect is a 16-byte trivially copyable POD and each enum or QFlags argument is
+// a 4-byte scalar, so both overloads map onto these plain C prototypes.
+namespace {
+
+using SwapWithContent = unsigned long (*)(void *, QRect, int, int, int);
+using SwapModeOnly = unsigned long (*)(void *, QRect, int, int);
+
+struct SwapAbi {
+    SwapWithContent with_content = nullptr;
+    SwapModeOnly mode_only = nullptr;
+};
+
+const SwapAbi &swap_abi() {
+    static const SwapAbi abi = [] {
+        SwapAbi resolved;
+        resolved.mode_only = reinterpret_cast<SwapModeOnly>(dlsym(
+            RTLD_DEFAULT,
+            "_ZN13EPFramebuffer11swapBuffersE5QRect12EPScreenMode6QFlagsINS_10UpdateFlagEE"));
+        if (resolved.mode_only) {
+            std::fputs("quill: swapBuffers ABI = 3.28+ (QRect, EPScreenMode, UpdateFlags)\n",
+                       stderr);
+            // The content class is no longer carried by the swap call on this
+            // firmware. Mono is unaffected; the color path is unverified here.
+            std::fputs("quill: 3.28+ swapBuffers takes no content type; mono is unaffected, "
+                       "color updates are unverified on this firmware\n", stderr);
+            return resolved;
+        }
+        resolved.with_content = reinterpret_cast<SwapWithContent>(dlsym(
             RTLD_DEFAULT,
             "_ZN13EPFramebuffer11swapBuffersE5QRect13EPContentType12EPScreenMode6QFlagsINS_10UpdateFlagEE"));
-        if (!resolved)
-            std::fputs("quill: EPFramebuffer::swapBuffers unavailable\n", stderr);
+        if (resolved.with_content) {
+            std::fputs("quill: swapBuffers ABI = <=3.27 "
+                       "(QRect, EPContentType, EPScreenMode, UpdateFlags)\n", stderr);
+            return resolved;
+        }
+        std::fputs("quill: EPFramebuffer::swapBuffers unavailable\n", stderr);
         return resolved;
     }();
-    if (!function || !vendor_instance) return 0;
-    return function(vendor_instance, rect, content_type, mode, complete ? 1 : 0);
+    return abi;
+}
+
+} // namespace
+
+unsigned long swap(const QRect &rect, int content_type, int mode, bool complete) {
+    const SwapAbi &abi = swap_abi();
+    if (!vendor_instance) return 0;
+    const int flags = complete ? 1 : 0;
+    if (abi.with_content)
+        return abi.with_content(vendor_instance, rect, content_type, mode, flags);
+    if (abi.mode_only)
+        return abi.mode_only(vendor_instance, rect, mode, flags);
+    return 0;
 }
 
 } // namespace quill_vendor
